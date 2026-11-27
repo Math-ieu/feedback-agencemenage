@@ -10,7 +10,25 @@ import { Toaster } from "@/components/ui/sonner";
 import { Progress } from "@/components/ui/progress";
 import { StarRating } from "@/components/StarRating";
 import { cn } from "@/lib/utils";
-import { decodeId } from "@/lib/obfuscation";
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "https://api.agencemenage.ma").replace(/\/+$/, "");
+
+function extractFeedbackToken(): string {
+  const queryToken = new URLSearchParams(window.location.search).get("token");
+  if (queryToken && queryToken.trim()) {
+    return queryToken.trim();
+  }
+  const segments = window.location.pathname.split("/").filter(Boolean);
+  const lastSegment = segments[segments.length - 1] || "";
+  if (!lastSegment || lastSegment === "feedback") {
+    return "";
+  }
+  try {
+    return decodeURIComponent(lastSegment).trim();
+  } catch {
+    return lastSegment.trim();
+  }
+}
 
 const PROFIL_OPTIONS = [
   { value: "tres-satisfaite", label: "Très satisfaite", emoji: "😍", stars: 5 },
@@ -34,21 +52,43 @@ export default function App() {
   const [optOut, setOptOut] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [isValidating, setIsValidating] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [invalidLink, setInvalidLink] = useState(false);
+  const [feedbackToken, setFeedbackToken] = useState("");
 
   useEffect(() => {
-    const urlParts = window.location.pathname.split("/");
-    const encodedId = urlParts[urlParts.length - 1];
-    
-    if (!encodedId || encodedId === "feedback") {
+    let active = true;
+    const rawToken = extractFeedbackToken();
+    setFeedbackToken(rawToken);
+
+    if (!rawToken) {
       setInvalidLink(true);
-    } else {
-      const demandeId = decodeId(encodedId);
-      if (!demandeId) {
-        setInvalidLink(true);
-      }
+      setIsValidating(false);
+      return;
     }
-    setIsValidating(false);
+
+    fetch(`${API_BASE_URL}/api/feedback/validate-token/?token=${encodeURIComponent(rawToken)}`)
+      .then(async (res) => {
+        if (!res.ok) return { valid: false };
+        return res.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        if (!data?.valid || data?.already_submitted) {
+          setInvalidLink(true);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setInvalidLink(true);
+      })
+      .finally(() => {
+        if (active) setIsValidating(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const progress = (step / STEPS.length) * 100;
@@ -72,30 +112,25 @@ export default function App() {
   const handlePrev = () => setStep((s) => Math.max(s - 1, 1));
 
   const handleSubmit = async () => {
-    const profilOption = PROFIL_OPTIONS.find((o) => o.value === profil);
-    const noteIntervenant = profilOption?.stars || 0;
-    
-    // Extract and decode demandeId from URL (e.g., /feedback/ENCODED_ID)
-    const urlParts = window.location.pathname.split("/");
-    const encodedId = urlParts[urlParts.length - 1];
-    const demandeId = decodeId(encodedId);
+    if (isSubmitting) return;
+    const selectedOption = PROFIL_OPTIONS.find((o) => o.value === profil);
+    const noteIntervenant = selectedOption?.stars || 0;
+    const token = feedbackToken || extractFeedbackToken();
 
-    if (!demandeId) {
+    if (!token) {
       toast.error("Lien de feedback invalide ou expiré.");
       return;
     }
 
     const payload = {
-      demande: demandeId,
+      token,
       note_intervenant: noteIntervenant,
       note_agence: agencyRating,
-      commentaire: comment,
+      commentaire: comment.slice(0, 2000),
       opt_out: optOut,
-      source: "client"
     };
 
-    const API_BASE_URL = import.meta.env.VITE_API_URL || "https://agencemenage-api.up.railway.app";
-
+    setIsSubmitting(true);
     try {
       const response = await fetch(`${API_BASE_URL}/api/feedback/`, {
         method: "POST",
@@ -114,6 +149,8 @@ export default function App() {
     } catch (error) {
       console.error("Error submitting feedback:", error);
       toast.error("Une erreur est survenue lors de l'envoi. Veuillez réessayer.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -247,6 +284,7 @@ export default function App() {
                         id="comment"
                         value={comment}
                         onChange={(e) => setComment(e.target.value)}
+                        maxLength={2000}
                         placeholder="Ex: Prestation parfaite, intervenant très ponctuel..."
                         rows={6}
                         className="bg-background/50 resize-none rounded-xl focus:ring-primary/20"
@@ -293,9 +331,10 @@ export default function App() {
                     <Button 
                       type="button" 
                       onClick={handleSubmit}
+                      disabled={isSubmitting}
                       className="px-10 shadow-lg transition-all active:scale-95 font-bold"
                     >
-                      Envoyer mon avis <Check className="ml-2 h-4 w-4" />
+                      {isSubmitting ? "Envoi..." : "Envoyer mon avis"} <Check className="ml-2 h-4 w-4" />
                     </Button>
                   )}
                 </div>
